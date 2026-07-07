@@ -1,0 +1,18 @@
+dataset:
+  root: data/raw
+  image_size: 48
+  grayscale: true
+  validation_fraction: 0.2
+  num_workers: 2
+
+model:
+  name: lightweight_cnn
+  dropout: 0.25
+
+training:
+  batch_size: 128
+  epochs: 30
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  seed: 42
+  checkpoint_dir: checkpoints

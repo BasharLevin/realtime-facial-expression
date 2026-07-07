@@ -1,0 +1,18 @@
+dataset:
+  root: data/fer2013_prepared/train
+  image_size: 48
+  grayscale: true
+  validation_fraction: 0.15
+  num_workers: 2
+
+model:
+  name: lightweight_cnn
+  dropout: 0.3
+
+training:
+  batch_size: 256
+  epochs: 40
+  learning_rate: 0.001
+  weight_decay: 0.0001
+  seed: 42
+  checkpoint_dir: checkpoints/colab_lightweight_cnn
