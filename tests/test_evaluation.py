@@ -2,9 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import torch
 
-from facial_expression_classifier.checkpoint import build_model_from_checkpoint
+from facial_expression_classifier.checkpoint import (
+    build_model_from_checkpoint,
+    verify_mobilenetv3_checkpoint,
+)
 from facial_expression_classifier.evaluation import (
     compute_classification_metrics,
     save_evaluation_outputs,
@@ -58,3 +62,30 @@ def test_build_model_from_checkpoint_loads_saved_model(tmp_path: Path) -> None:
     logits = loaded_model(torch.randn(1, 1, 48, 48))
     assert logits.shape == (1, len(LABELS))
     assert checkpoint["epoch"] == 1
+
+
+def test_verify_mobilenetv3_checkpoint_accepts_mobilenet_config() -> None:
+    checkpoint = {
+        "model_state_dict": {},
+        "config": {
+            "dataset": {"grayscale": False, "image_size": 224},
+            "model": {"name": "mobilenetv3_small"},
+        },
+        "labels": LABELS,
+    }
+
+    verify_mobilenetv3_checkpoint(checkpoint)
+
+
+def test_verify_mobilenetv3_checkpoint_rejects_lightweight_cnn() -> None:
+    checkpoint = {
+        "model_state_dict": {},
+        "config": {
+            "dataset": {"grayscale": True, "image_size": 48},
+            "model": {"name": "lightweight_cnn"},
+        },
+        "labels": LABELS,
+    }
+
+    with pytest.raises(ValueError, match="MobileNetV3-Small"):
+        verify_mobilenetv3_checkpoint(checkpoint)

@@ -24,9 +24,10 @@ checkpoints/best.pt
         |
         v
 evaluate.py -> metrics JSON + confusion matrix plot + per-class F1 plot
+        |
+        v
+run_webcam.py -> OpenCV Haar face crop -> MobileNetV3 visible-expression inference
 ```
-
-The webcam demo is intentionally not included yet.
 
 ## Kaggle FER2013 Setup
 
@@ -263,4 +264,47 @@ python scripts/evaluate.py \
   --dataset-root data/fer2013_prepared/test \
   --output-dir outputs/evaluation \
   --device auto
+```
+
+## Real-Time Webcam Demo On Mac
+
+The webcam demo requires a trained MobileNetV3-Small checkpoint. The default path is:
+
+```text
+checkpoints/best.pt
+```
+
+If your Colab checkpoint is saved as `checkpoints/colab_mobilenetv3_small/best.pt`, copy or move it:
+
+```bash
+mkdir -p checkpoints
+cp checkpoints/colab_mobilenetv3_small/best.pt checkpoints/best.pt
+```
+
+On macOS, allow camera access for the terminal app you use:
+
+```text
+System Settings > Privacy & Security > Camera
+```
+
+Run:
+
+```bash
+python scripts/run_webcam.py --checkpoint checkpoints/best.pt
+```
+
+The app:
+
+- uses webcam source `0` by default
+- detects the largest visible face with OpenCV Haar cascade face detection
+- adds padding around the face crop
+- runs MobileNetV3 with RGB `224x224` ImageNet preprocessing
+- displays the predicted visible expression, confidence, FPS, and face box
+- smooths probabilities over the last 10 frames
+- exits when you press `q`
+
+Use a different camera source if needed:
+
+```bash
+python scripts/run_webcam.py --checkpoint checkpoints/best.pt --source 1
 ```
