@@ -5,6 +5,10 @@ CNN pipeline for classifying visible facial expressions from face images. The la
 
 This project classifies visible facial-expression categories in images. It must not be used to claim knowledge of a person's true emotions, intent, personality, or mental state.
 
+## UI Preview
+
+![Real-Time Facial Emotion Recognition dashboard preview](face_class.png)
+
 ## Architecture
 
 ```text
