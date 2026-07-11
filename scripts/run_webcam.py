@@ -25,12 +25,18 @@ from facial_expression_classifier.checkpoint import (  # noqa: E402
     verify_mobilenetv3_checkpoint,
 )
 from facial_expression_classifier.data.transforms import infer_input_settings  # noqa: E402
+from facial_expression_classifier.inference.face_detection import (  # noqa: E402
+    build_face_detector,
+)
 from facial_expression_classifier.inference.preprocessing import (  # noqa: E402
     crop_bbox,
     preprocess_face,
 )
-from facial_expression_classifier.inference.smoothing import ProbabilitySmoother  # noqa: E402
-from facial_expression_classifier.labels import INDEX_TO_LABEL  # noqa: E402
+from facial_expression_classifier.inference.smoothing import (  # noqa: E402
+    ProbabilitySmoother,
+    select_label,
+)
+from facial_expression_classifier.labels import INDEX_TO_LABEL, LABELS  # noqa: E402
 
 APP_TITLE = "Real-Time Facial Emotion Recognition"
 DASHBOARD_SIZE = (1440, 900)
@@ -422,9 +428,7 @@ def draw_probabilities_panel(
     for label in EMOTION_DISPLAY_ORDER:
         index = next((key for key, value in INDEX_TO_LABEL.items() if value == label), None)
         probability = (
-            float(probabilities[index])
-            if probabilities is not None and index is not None
-            else 0.0
+            float(probabilities[index]) if probabilities is not None and index is not None else 0.0
         )
         percentage = probability * 100.0
         active = label == current_label
@@ -607,8 +611,33 @@ def main() -> int:
     )
     parser.add_argument("--device", choices=["auto", "cpu", "cuda", "mps"], default="auto")
     parser.add_argument("--padding", type=float, default=0.15)
-    parser.add_argument("--smoothing-window", type=int, default=10)
+    parser.add_argument("--smoothing-window", type=int, default=5)
+    parser.add_argument(
+        "--confidence-threshold",
+        type=float,
+        default=0.50,
+        help="Show uncertain when the highest smoothed probability is below this value.",
+    )
+    parser.add_argument(
+        "--face-detector",
+        choices=["mediapipe", "haar"],
+        default="mediapipe",
+        help="Face detector backend. MediaPipe is recommended for webcam images.",
+    )
+    parser.add_argument("--detector-confidence", type=float, default=0.5)
+    parser.add_argument(
+        "--debug-crop-dir",
+        type=Path,
+        default=None,
+        help="Save periodic raw face crops here to inspect model input.",
+    )
+    parser.add_argument("--debug-crop-interval", type=int, default=30)
     args = parser.parse_args()
+
+    if not 0.0 <= args.confidence_threshold <= 1.0:
+        parser.error("--confidence-threshold must be between 0 and 1")
+    if args.debug_crop_interval <= 0:
+        parser.error("--debug-crop-interval must be positive")
 
     if args.list_cameras:
         list_cameras(max_source=4)
@@ -634,12 +663,16 @@ def main() -> int:
         print(error, file=sys.stderr)
         return 1
 
-    cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
-    face_detector = cv2.CascadeClassifier(str(cascade_path))
-    if face_detector.empty():
-        print(f"Cannot load Haar cascade: {cascade_path}", file=sys.stderr)
+    try:
+        face_detector = build_face_detector(
+            args.face_detector, min_detection_confidence=args.detector_confidence
+        )
+    except (RuntimeError, ValueError) as error:
+        print(f"Cannot initialize face detector: {error}", file=sys.stderr)
         capture.release()
         return 1
+    if args.debug_crop_dir is not None:
+        args.debug_crop_dir.mkdir(parents=True, exist_ok=True)
 
     previous_time = time.perf_counter()
     window_name = APP_TITLE
@@ -669,14 +702,8 @@ def main() -> int:
             fps = 1.0 / max(now - previous_time, 1e-6)
             previous_time = now
 
-            grayscale_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = face_detector.detectMultiScale(
-                grayscale_frame,
-                scaleFactor=1.1,
-                minNeighbors=5,
-                minSize=(60, 60),
-            )
-            bbox = largest_face_bbox(faces)
+            faces = face_detector.detect(frame)
+            bbox = largest_face_bbox(np.asarray(faces, dtype=np.int32))
             probabilities: np.ndarray | None = None
             label: str | None = None
             confidence = 0.0
@@ -691,6 +718,12 @@ def main() -> int:
             else:
                 try:
                     face_crop = crop_bbox(frame, bbox, padding=args.padding)
+                    if (
+                        args.debug_crop_dir is not None
+                        and frame_count % args.debug_crop_interval == 0
+                    ):
+                        crop_path = args.debug_crop_dir / f"face_{frame_count:07d}.jpg"
+                        cv2.imwrite(str(crop_path), face_crop)
                     raw_probabilities = predict_probabilities(
                         model,
                         face_crop,
@@ -700,12 +733,13 @@ def main() -> int:
                     )
                     smoothed = smoother.update(raw_probabilities)
                     probabilities = smoothed
-                    label_index = int(np.argmax(smoothed))
-                    label = INDEX_TO_LABEL[label_index]
-                    confidence = float(smoothed[label_index])
+                    label, confidence = select_label(
+                        smoothed,
+                        LABELS,
+                        args.confidence_threshold,
+                    )
                     prediction_text = (
-                        f"Prediction updated: {title_case_label(label)} "
-                        f"({confidence * 100:.1f}%)"
+                        f"Prediction updated: {title_case_label(label)} ({confidence * 100:.1f}%)"
                     )
                     if prediction_text != last_prediction:
                         add_log(logs, prediction_text)
@@ -738,6 +772,7 @@ def main() -> int:
     except KeyboardInterrupt:
         print("Interrupted. Exiting.")
     finally:
+        face_detector.close()
         capture.release()
         cv2.destroyAllWindows()
 

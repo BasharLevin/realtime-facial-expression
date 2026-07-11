@@ -7,6 +7,23 @@ from collections import deque
 import numpy as np
 
 
+def select_label(
+    probabilities: np.ndarray,
+    labels: tuple[str, ...],
+    confidence_threshold: float,
+) -> tuple[str, float]:
+    """Select the maximum-probability label or reject it as uncertain."""
+    if not 0.0 <= confidence_threshold <= 1.0:
+        raise ValueError("confidence_threshold must be between 0 and 1.")
+    array = np.asarray(probabilities, dtype=np.float32)
+    if array.shape != (len(labels),):
+        raise ValueError("probabilities and labels must have the same length.")
+    label_index = int(np.argmax(array))
+    confidence = float(array[label_index])
+    label = labels[label_index] if confidence >= confidence_threshold else "uncertain"
+    return label, confidence
+
+
 class ProbabilitySmoother:
     """Average class probabilities over a fixed number of recent frames."""
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from facial_expression_classifier.inference.smoothing import ProbabilitySmoother
+from facial_expression_classifier.inference.smoothing import ProbabilitySmoother, select_label
 
 
 def test_probability_smoother_averages_recent_probabilities() -> None:
@@ -32,3 +32,14 @@ def test_probability_smoother_rejects_invalid_probabilities() -> None:
 
     with pytest.raises(ValueError, match="sum to 1"):
         smoother.update(np.array([0.2, 0.2], dtype=np.float32))
+
+
+def test_select_label_rejects_low_confidence_prediction() -> None:
+    label, confidence = select_label(
+        np.array([0.45, 0.40, 0.15], dtype=np.float32),
+        ("angry", "happy", "neutral"),
+        confidence_threshold=0.5,
+    )
+
+    assert label == "uncertain"
+    assert confidence == pytest.approx(0.45)
