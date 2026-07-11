@@ -26,6 +26,7 @@ from facial_expression_classifier.evaluation import (  # noqa: E402
     compute_classification_metrics,
     save_evaluation_outputs,
 )
+from facial_expression_classifier.labels import LABELS  # noqa: E402
 from facial_expression_classifier.models.factory import count_parameters  # noqa: E402
 
 
@@ -75,6 +76,8 @@ def main() -> None:
         grayscale=bool(input_settings["grayscale"]),
     )
     dataset = FacialExpressionDataset(args.dataset_root, transform=transform)
+    if dataset.labels != LABELS:
+        raise ValueError(f"Evaluation label order must be {LABELS}, found {dataset.labels}.")
     dataloader = DataLoader(
         dataset,
         batch_size=args.batch_size,
@@ -86,8 +89,7 @@ def main() -> None:
     targets, predictions = collect_predictions(model, dataloader, device)
     metrics = compute_classification_metrics(targets, predictions)
     per_class_f1 = {
-        label: class_metrics["f1-score"]
-        for label, class_metrics in metrics["per_class"].items()
+        label: class_metrics["f1-score"] for label, class_metrics in metrics["per_class"].items()
     }
     metrics["model"] = {
         "name": config["model"]["name"],
@@ -104,6 +106,12 @@ def main() -> None:
 
     print(f"accuracy={metrics['accuracy']:.4f}")
     print(f"macro_f1={metrics['macro_f1']:.4f}")
+    for label in LABELS:
+        row = metrics["per_class"][label]
+        print(
+            f"{label}: precision={row['precision']:.4f} recall={row['recall']:.4f} "
+            f"f1={row['f1-score']:.4f} support={int(row['support'])}"
+        )
     print(f"Saved evaluation outputs to: {args.output_dir}")
 
 

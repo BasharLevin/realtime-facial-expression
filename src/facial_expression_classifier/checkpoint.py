@@ -15,6 +15,16 @@ from facial_expression_classifier.models.factory import build_model
 MOBILENETV3_NAMES = {"mobilenetv3_small", "mobilenet_v3_small", "mobilenetv3"}
 
 
+def verify_checkpoint_labels(checkpoint: dict[str, Any]) -> None:
+    """Reject checkpoints whose output indices do not match the canonical labels."""
+    checkpoint_labels = tuple(checkpoint.get("labels", ()))
+    if checkpoint_labels != LABELS:
+        raise ValueError(
+            "Checkpoint label order does not match the application label order. "
+            f"Expected {LABELS}, found {checkpoint_labels}."
+        )
+
+
 def load_checkpoint(path: str | Path, device: torch.device) -> dict[str, Any]:
     """Load a PyTorch checkpoint on the requested device."""
     checkpoint_path = Path(path)
@@ -27,6 +37,7 @@ def load_checkpoint(path: str | Path, device: torch.device) -> dict[str, Any]:
     if missing_keys:
         missing = ", ".join(sorted(missing_keys))
         raise ValueError(f"Invalid checkpoint. Missing keys: {missing}")
+    verify_checkpoint_labels(checkpoint)
     return checkpoint
 
 

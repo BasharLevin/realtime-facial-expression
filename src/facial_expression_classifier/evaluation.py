@@ -54,7 +54,7 @@ def save_evaluation_outputs(
     output_dir: str | Path,
     prefix: str = "evaluation",
 ) -> None:
-    """Save metrics JSON plus confusion-matrix and per-class F1 plots."""
+    """Save machine-readable and human-readable metrics plus evaluation plots."""
     import matplotlib.pyplot as plt
     from sklearn.metrics import ConfusionMatrixDisplay
 
@@ -63,6 +63,22 @@ def save_evaluation_outputs(
 
     metrics_file = output_path / f"{prefix}_metrics.json"
     metrics_file.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
+
+    report_lines = [
+        f"Accuracy: {float(metrics['accuracy']):.4f}",
+        f"Macro F1: {float(metrics['macro_f1']):.4f}",
+        "",
+        f"{'class':<12}{'precision':>11}{'recall':>11}{'f1':>11}{'support':>11}",
+    ]
+    for label in metrics["labels"]:
+        row = metrics["per_class"][label]
+        report_lines.append(
+            f"{label:<12}{row['precision']:>11.4f}{row['recall']:>11.4f}"
+            f"{row['f1-score']:>11.4f}{int(row['support']):>11d}"
+        )
+    (output_path / f"{prefix}_report.txt").write_text(
+        "\n".join(report_lines) + "\n", encoding="utf-8"
+    )
 
     labels = metrics["labels"]
     matrix = np.array(metrics["confusion_matrix"])

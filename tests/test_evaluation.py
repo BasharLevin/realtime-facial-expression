@@ -7,6 +7,7 @@ import torch
 
 from facial_expression_classifier.checkpoint import (
     build_model_from_checkpoint,
+    load_checkpoint,
     verify_mobilenetv3_checkpoint,
 )
 from facial_expression_classifier.evaluation import (
@@ -35,6 +36,7 @@ def test_save_evaluation_outputs_writes_json_and_plots(tmp_path: Path) -> None:
     save_evaluation_outputs(metrics, tmp_path)
 
     assert (tmp_path / "evaluation_metrics.json").exists()
+    assert (tmp_path / "evaluation_report.txt").exists()
     assert (tmp_path / "evaluation_confusion_matrix.png").exists()
     assert (tmp_path / "evaluation_per_class_f1.png").exists()
 
@@ -89,3 +91,14 @@ def test_verify_mobilenetv3_checkpoint_rejects_lightweight_cnn() -> None:
 
     with pytest.raises(ValueError, match="MobileNetV3-Small"):
         verify_mobilenetv3_checkpoint(checkpoint)
+
+
+def test_load_checkpoint_rejects_wrong_label_order(tmp_path: Path) -> None:
+    checkpoint_path = tmp_path / "wrong-labels.pt"
+    torch.save(
+        {"model_state_dict": {}, "config": {}, "labels": tuple(reversed(LABELS))},
+        checkpoint_path,
+    )
+
+    with pytest.raises(ValueError, match="label order"):
+        load_checkpoint(checkpoint_path, torch.device("cpu"))
