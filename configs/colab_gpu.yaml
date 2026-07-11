@@ -9,6 +9,15 @@ model:
   name: lightweight_cnn
   dropout: 0.3
 
+augmentation:
+  crop_scale: [0.88, 1.0]
+  crop_ratio: [0.92, 1.08]
+  rotation_degrees: 12
+  brightness: 0.25
+  contrast: 0.25
+  blur_probability: 0.15
+  noise_probability: 0.15
+
 training:
   batch_size: 256
   epochs: 40
@@ -16,3 +25,4 @@ training:
   weight_decay: 0.0001
   seed: 42
   checkpoint_dir: checkpoints/colab_lightweight_cnn
+  class_balanced_loss: true

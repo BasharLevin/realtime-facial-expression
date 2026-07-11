@@ -153,6 +153,22 @@ def build_optimizer(
     )
 
 
+def compute_class_weights(
+    dataset: FacialExpressionDataset,
+    indices: list[int],
+    num_classes: int,
+) -> torch.Tensor:
+    """Return inverse-frequency weights normalized to mean one."""
+    counts = torch.zeros(num_classes, dtype=torch.float32)
+    for index in indices:
+        counts[dataset.samples[index][1]] += 1
+    if torch.any(counts == 0):
+        missing = [LABELS[index] for index, count in enumerate(counts) if count == 0]
+        raise ValueError(f"Training split has no samples for classes: {missing}")
+    weights = counts.sum() / (num_classes * counts)
+    return weights / weights.mean()
+
+
 def build_scheduler(
     optimizer: torch.optim.Optimizer,
     scheduler_name: str,
@@ -274,7 +290,21 @@ def main() -> None:
         pretrained=bool(model_cfg.get("pretrained", False)),
     ).to(device)
 
-    criterion = nn.CrossEntropyLoss()
+    if bool(training_cfg.get("class_balanced_loss", True)):
+        class_weights = compute_class_weights(
+            train_base_dataset,
+            list(train_subset.indices),
+            len(LABELS),
+        ).to(device)
+        print(
+            "class_weights="
+            + json.dumps(
+                {label: round(float(weight), 4) for label, weight in zip(LABELS, class_weights)}
+            )
+        )
+    else:
+        class_weights = None
+    criterion = nn.CrossEntropyLoss(weight=class_weights)
     optimizer = build_optimizer(
         model,
         learning_rate=float(training_cfg["learning_rate"]),
