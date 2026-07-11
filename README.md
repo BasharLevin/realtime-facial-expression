@@ -9,6 +9,11 @@ This project classifies visible facial-expression categories in images. It must 
 
 ![Real-Time Facial Emotion Recognition dashboard preview](face_class.png)
 
+### Updated Dashboard Screenshot
+
+> Screenshot placeholder: replace this note with a current 1280×720 dashboard capture after
+> running the webcam app locally.
+
 ## Architecture
 
 ```text
@@ -325,6 +330,20 @@ The app:
 - displays `uncertain` instead of forcing a label below the configured confidence threshold
 - averages probability vectors over the last 5 frames by default
 - exits when you press `q`
+
+Dashboard controls:
+
+- `q`: quit
+- `c`: clear the live log
+- `d`: show or hide the top-three camera overlay
+- `p`: show or hide the probability panel
+- `l`: show or hide the live log
+- `Space`: pause or resume the camera
+- Header buttons: toggle probabilities, log visibility, and pause/resume
+- `Clear` button: clear the visible log entries
+
+The dashboard displays predictions of visible facial-expression categories. It does not
+measure or reveal a person's true emotions, intent, or mental state.
 
 Inspect the exact raw crops sent to preprocessing by enabling debug output:
 

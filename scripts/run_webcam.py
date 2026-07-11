@@ -6,6 +6,8 @@ import argparse
 import sys
 import time
 from collections import deque
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -38,8 +40,8 @@ from facial_expression_classifier.inference.smoothing import (  # noqa: E402
 )
 from facial_expression_classifier.labels import INDEX_TO_LABEL, LABELS  # noqa: E402
 
-APP_TITLE = "Real-Time Facial Emotion Recognition"
-DASHBOARD_SIZE = (1440, 900)
+APP_TITLE = "Real-Time Facial Expression Recognition"
+DASHBOARD_SIZE = (1280, 720)
 EMOTION_DISPLAY_ORDER = ("happy", "neutral", "sad", "angry", "surprise", "fear", "disgust")
 SIDEBAR_ITEMS = ("Dashboard", "Camera", "Analytics", "History", "Settings", "About")
 FONT_PATHS = (
@@ -61,6 +63,32 @@ COLOR_ACCENT_SOFT = (52, 120, 84)
 COLOR_BAR_MUTED = (82, 108, 96)
 
 FONT_CACHE: dict[tuple[int, bool], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
+
+
+@dataclass
+class DashboardState:
+    """Mutable presentation state controlled by keyboard and mouse input."""
+
+    show_probabilities: bool = True
+    show_log: bool = True
+    show_top_k: bool = False
+    paused: bool = False
+
+
+@dataclass(frozen=True)
+class DashboardLayout:
+    """Centralized geometry for the 1280x720 dashboard."""
+
+    sidebar: tuple[int, int, int, int] = (20, 92, 174, 608)
+    camera_card: tuple[int, int, int, int] = (210, 92, 752, 456)
+    video: tuple[int, int, int, int] = (230, 140, 712, 388)
+    probabilities: tuple[int, int, int, int] = (978, 92, 282, 354)
+    system_info: tuple[int, int, int, int] = (978, 462, 282, 238)
+    log: tuple[int, int, int, int] = (210, 564, 752, 136)
+    clear_log_button: tuple[int, int, int, int] = (844, 579, 96, 30)
+    probabilities_button: tuple[int, int, int, int] = (896, 26, 104, 32)
+    log_button: tuple[int, int, int, int] = (1008, 26, 82, 32)
+    pause_button: tuple[int, int, int, int] = (1098, 26, 78, 32)
 
 
 def resolve_device(name: str) -> torch.device:
@@ -136,6 +164,16 @@ def text_size(text: str, *, scale: float = 0.55, thickness: int = 1) -> tuple[in
     font = load_font(font_size_from_scale(scale), bold=thickness > 1)
     left, top, right, bottom = font.getbbox(text)
     return right - left, bottom - top
+
+
+def truncate_text(text: str, max_width: int, *, scale: float = 0.55) -> str:
+    """Truncate a label to a pixel width without allowing card overflow."""
+    if text_size(text, scale=scale)[0] <= max_width:
+        return text
+    candidate = text
+    while candidate and text_size(candidate + "...", scale=scale)[0] > max_width:
+        candidate = candidate[:-1]
+    return candidate.rstrip() + "..."
 
 
 def draw_text(
@@ -267,44 +305,88 @@ def draw_camera_icon(image: np.ndarray, x: int, y: int) -> None:
     cv2.ellipse(image, (x + 21, y + 20), (5, 3), 0, 0, 180, COLOR_ACCENT, 1, cv2.LINE_AA)
 
 
-def draw_header(image: np.ndarray, is_live: bool) -> None:
-    """Draw the top application header."""
-    draw_camera_icon(image, 38, 28)
-    draw_text(image, APP_TITLE, (96, 53), scale=0.72, color=COLOR_TEXT, thickness=2)
+def draw_toggle_button(
+    image: np.ndarray,
+    rect: tuple[int, int, int, int],
+    label: str,
+    active: bool,
+) -> None:
+    """Draw a compact button whose visual state matches its behavior."""
+    fill = (43, 84, 49) if active else COLOR_SURFACE_2
+    border = COLOR_ACCENT_SOFT if active else COLOR_BORDER
+    draw_rounded_rect(image, rect, fill, radius=10)
+    draw_rounded_rect(image, rect, border, radius=10, thickness=1)
+    text_width, _ = text_size(label, scale=0.38)
     draw_text(
         image,
-        "computer vision inference dashboard",
-        (97, 78),
-        scale=0.42,
+        label,
+        (rect[0] + (rect[2] - text_width) // 2, rect[1] + 21),
+        scale=0.38,
+        color=COLOR_TEXT if active else COLOR_MUTED,
+    )
+
+
+def draw_header(
+    image: np.ndarray,
+    is_live: bool,
+    state: DashboardState,
+    layout: DashboardLayout,
+) -> None:
+    """Draw the top application header."""
+    draw_camera_icon(image, 24, 26)
+    draw_text(image, APP_TITLE, (80, 47), scale=0.62, color=COLOR_TEXT, thickness=2)
+    draw_text(
+        image,
+        "Visible-expression inference dashboard",
+        (81, 68),
+        scale=0.37,
         color=COLOR_MUTED,
     )
 
+    draw_toggle_button(
+        image, layout.probabilities_button, "Probabilities", state.show_probabilities
+    )
+    draw_toggle_button(image, layout.log_button, "Log", state.show_log)
+    draw_toggle_button(
+        image, layout.pause_button, "Resume" if state.paused else "Pause", not state.paused
+    )
     badge_color = COLOR_ACCENT if is_live else COLOR_MUTED
-    draw_rounded_rect(image, (1282, 32, 108, 38), (38, 68, 47), radius=19)
-    cv2.circle(image, (1308, 51), 6, badge_color, -1, cv2.LINE_AA)
-    draw_text(image, "Live" if is_live else "Offline", (1324, 57), scale=0.48, color=badge_color)
+    draw_rounded_rect(image, (1186, 26, 74, 32), (38, 68, 47), radius=16)
+    cv2.circle(image, (1202, 42), 4, badge_color, -1, cv2.LINE_AA)
+    draw_text(
+        image,
+        "Live" if is_live else "Paused",
+        (1212, 48),
+        scale=0.38,
+        color=badge_color,
+    )
 
 
-def draw_sidebar(image: np.ndarray) -> None:
+def draw_sidebar(image: np.ndarray, layout: DashboardLayout) -> None:
     """Draw the left navigation sidebar."""
-    draw_rounded_rect(image, (24, 100, 196, 760), COLOR_SURFACE_2, radius=22)
-    draw_rounded_rect(image, (24, 100, 196, 760), COLOR_BORDER, radius=22, thickness=1)
+    draw_rounded_rect(image, layout.sidebar, COLOR_SURFACE_2, radius=18)
+    draw_rounded_rect(image, layout.sidebar, COLOR_BORDER, radius=18, thickness=1)
 
-    y = 142
+    y = 126
     for item in SIDEBAR_ITEMS:
         active = item == "Dashboard"
-        item_rect = (44, y - 24, 156, 44)
+        item_rect = (34, y - 22, 146, 40)
         if active:
             draw_rounded_rect(image, item_rect, (43, 84, 49), radius=12)
-            cv2.rectangle(image, (44, y - 17), (48, y + 12), COLOR_ACCENT, -1)
-        icon_color = COLOR_ACCENT if active else COLOR_MUTED
-        text_color = COLOR_TEXT if active else COLOR_MUTED
-        cv2.circle(image, (64, y - 4), 7, icon_color, 1, cv2.LINE_AA)
-        draw_text(image, item, (86, y + 2), scale=0.48, color=text_color)
-        y += 66
+            cv2.rectangle(image, (34, y - 14), (37, y + 10), COLOR_ACCENT, -1)
+        icon_color = COLOR_ACCENT if active else COLOR_BORDER
+        text_color = COLOR_TEXT if active else (116, 139, 128)
+        cv2.circle(image, (52, y - 2), 6, icon_color, 1, cv2.LINE_AA)
+        draw_text(image, item, (70, y + 4), scale=0.43, color=text_color)
+        if not active:
+            draw_text(image, "-", (162, y + 3), scale=0.36, color=COLOR_BORDER)
+        y += 50
 
-    draw_text(image, "Model Workspace", (48, 775), scale=0.44, color=COLOR_MUTED)
-    draw_text(image, "OpenCV + PyTorch", (48, 804), scale=0.45, color=COLOR_TEXT)
+    draw_text(image, "ONLY DASHBOARD IS ACTIVE", (36, 450), scale=0.30, color=COLOR_BORDER)
+    cv2.line(image, (36, 620), (178, 620), COLOR_BORDER, 1, cv2.LINE_AA)
+    draw_text(image, "Keyboard", (36, 650), scale=0.40, color=COLOR_TEXT, thickness=2)
+    draw_text(image, "q quit  c clear", (36, 673), scale=0.35, color=COLOR_MUTED)
+    draw_text(image, "d top-k  space pause", (36, 692), scale=0.33, color=COLOR_MUTED)
 
 
 def paste_resized_frame(
@@ -331,13 +413,21 @@ def draw_translucent_badge(
     text: str,
     *,
     text_color: tuple[int, int, int] = COLOR_ACCENT,
+    scale: float = 0.46,
 ) -> None:
     """Draw a translucent label badge."""
     overlay = image.copy()
     draw_rounded_rect(overlay, rect, (23, 40, 29), radius=10)
     cv2.addWeighted(overlay, 0.82, image, 0.18, 0, image)
     draw_rounded_rect(image, rect, COLOR_ACCENT_SOFT, radius=10, thickness=1)
-    draw_text(image, text, (rect[0] + 12, rect[1] + 24), scale=0.52, color=text_color, thickness=1)
+    draw_text(
+        image,
+        text,
+        (rect[0] + 12, rect[1] + 23),
+        scale=scale,
+        color=text_color,
+        thickness=1,
+    )
 
 
 def draw_video_overlay(
@@ -345,6 +435,7 @@ def draw_video_overlay(
     bbox: tuple[int, int, int, int] | None,
     label: str | None,
     confidence: float,
+    top_predictions: Sequence[tuple[str, float]] = (),
 ) -> np.ndarray:
     """Draw the face detection overlay directly on the camera frame."""
     display_frame = frame.copy()
@@ -357,7 +448,7 @@ def draw_video_overlay(
     top = max(0, y)
     right = min(display_frame.shape[1] - 1, x + width)
     bottom = min(display_frame.shape[0] - 1, y + height)
-    cv2.rectangle(display_frame, (left, top), (right, bottom), COLOR_ACCENT, 3, cv2.LINE_AA)
+    cv2.rectangle(display_frame, (left, top), (right, bottom), COLOR_ACCENT, 2, cv2.LINE_AA)
 
     corner = 26
     for start, end in (
@@ -370,14 +461,27 @@ def draw_video_overlay(
         ((right, bottom), (right - corner, bottom)),
         ((right, bottom), (right, bottom - corner)),
     ):
-        cv2.line(display_frame, start, end, (124, 255, 176), 5, cv2.LINE_AA)
+        cv2.line(display_frame, start, end, (124, 255, 176), 3, cv2.LINE_AA)
 
-    text = f"Emotion: {title_case_label(label)} ({confidence * 100:.1f}%)"
-    label_width, _ = text_size(text, scale=0.52)
-    badge_width = min(max(label_width + 24, 220), display_frame.shape[1] - 20)
+    text = f"{title_case_label(label)}  |  {confidence * 100:.1f}% confidence"
+    label_width, _ = text_size(text, scale=0.46)
+    badge_width = min(max(label_width + 24, 200), display_frame.shape[1] - 20)
     badge_x = min(max(left, 10), display_frame.shape[1] - badge_width - 10)
     badge_y = max(10, top - 46)
-    draw_translucent_badge(display_frame, (badge_x, badge_y, badge_width, 36), text)
+    draw_translucent_badge(display_frame, (badge_x, badge_y, badge_width, 34), text)
+    if top_predictions:
+        summary = "  |  ".join(
+            f"{title_case_label(name)} {value * 100:.0f}%" for name, value in top_predictions
+        )
+        summary = truncate_text(summary, display_frame.shape[1] - 52, scale=0.38)
+        summary_width, _ = text_size(summary, scale=0.38)
+        draw_translucent_badge(
+            display_frame,
+            (18, display_frame.shape[0] - 48, summary_width + 24, 32),
+            summary,
+            text_color=COLOR_TEXT,
+            scale=0.38,
+        )
     return display_frame
 
 
@@ -387,23 +491,25 @@ def draw_webcam_panel(
     bbox: tuple[int, int, int, int] | None,
     label: str | None,
     confidence: float,
+    top_predictions: Sequence[tuple[str, float]],
+    layout: DashboardLayout,
 ) -> None:
     """Draw the main webcam card."""
-    card_rect = (250, 112, 810, 555)
-    video_rect = (274, 164, 762, 472)
+    card_rect = layout.camera_card
+    video_rect = layout.video
     draw_card(image, card_rect)
-    draw_text(image, "Live Camera Feed", (276, 146), scale=0.56, color=COLOR_TEXT, thickness=2)
+    draw_text(image, "Live Camera", (230, 123), scale=0.50, color=COLOR_TEXT, thickness=2)
     draw_text(
         image,
-        "Real-time face detection and classification",
-        (526, 146),
-        scale=0.42,
+        "Aspect-ratio preserved video feed",
+        (735, 123),
+        scale=0.34,
         color=COLOR_MUTED,
     )
 
     draw_rounded_rect(image, video_rect, (12, 24, 17), radius=16)
     draw_rounded_rect(image, video_rect, (56, 85, 70), radius=16, thickness=1)
-    display_frame = draw_video_overlay(frame, bbox, label, confidence)
+    display_frame = draw_video_overlay(frame, bbox, label, confidence, top_predictions)
     paste_resized_frame(image, display_frame, video_rect)
 
 
@@ -411,36 +517,44 @@ def draw_probabilities_panel(
     image: np.ndarray,
     probabilities: np.ndarray | None,
     current_label: str | None,
+    layout: DashboardLayout,
 ) -> None:
     """Draw the emotion probability bars."""
-    card_rect = (1090, 112, 310, 390)
+    card_rect = layout.probabilities
     draw_card(image, card_rect)
     draw_text(
         image,
         "Emotion Probabilities",
-        (1116, 150),
-        scale=0.55,
+        (998, 124),
+        scale=0.48,
         color=COLOR_TEXT,
         thickness=2,
     )
 
-    y = 190
+    status = "Uncertain" if current_label == "uncertain" else title_case_label(current_label)
+    status_color = COLOR_MUTED if current_label == "uncertain" else COLOR_ACCENT
+    draw_text(image, f"Top: {status}", (998, 147), scale=0.33, color=status_color)
+    y = 174
     for label in EMOTION_DISPLAY_ORDER:
         index = next((key for key, value in INDEX_TO_LABEL.items() if value == label), None)
         probability = (
             float(probabilities[index]) if probabilities is not None and index is not None else 0.0
         )
         percentage = probability * 100.0
-        active = label == current_label
+        active = probabilities is not None and probability == float(np.max(probabilities))
         bar_color = COLOR_ACCENT if active else COLOR_BAR_MUTED
         text_color = COLOR_TEXT if active else COLOR_MUTED
-        draw_text(image, title_case_label(label), (1116, y), scale=0.44, color=text_color)
-        draw_text(image, f"{percentage:5.1f}%", (1340, y), scale=0.42, color=text_color)
-        draw_rounded_rect(image, (1116, y + 12, 248, 10), (47, 65, 48), radius=5)
-        filled_width = int(248 * probability)
+        draw_text(image, title_case_label(label), (998, y), scale=0.36, color=text_color)
+        percentage_text = f"{percentage:.1f}%"
+        percentage_width, _ = text_size(percentage_text, scale=0.35)
+        draw_text(
+            image, percentage_text, (1238 - percentage_width, y), scale=0.35, color=text_color
+        )
+        draw_rounded_rect(image, (998, y + 8, 240, 7), (47, 65, 48), radius=4)
+        filled_width = int(240 * probability)
         if filled_width > 0:
-            draw_rounded_rect(image, (1116, y + 12, filled_width, 10), bar_color, radius=5)
-        y += 42
+            draw_rounded_rect(image, (998, y + 8, filled_width, 7), bar_color, radius=4)
+        y += 37
 
 
 def draw_system_info_panel(
@@ -452,64 +566,117 @@ def draw_system_info_panel(
     is_live: bool,
     resolution: tuple[int, int],
     device_name: str,
+    detector_name: str,
+    confidence_threshold: float,
+    smoothing_window: int,
+    camera_source: int,
+    layout: DashboardLayout,
 ) -> None:
     """Draw the status and runtime metadata card."""
-    card_rect = (1090, 526, 310, 260)
+    card_rect = layout.system_info
     draw_card(image, card_rect)
-    draw_text(image, "System Info", (1116, 564), scale=0.55, color=COLOR_TEXT, thickness=2)
+    draw_text(image, "System Info", (998, 493), scale=0.48, color=COLOR_TEXT, thickness=2)
 
     rows = (
         ("Model", model_name),
         ("FPS", f"{fps:.1f}" if fps > 0 else "24"),
+        ("Detector", detector_name.title()),
+        ("Threshold", f"{confidence_threshold:.2f}"),
+        ("Smoothing", f"{smoothing_window} frames"),
         ("Face Detected", "Yes" if face_detected else "No"),
-        ("Status", "Live" if is_live else "Offline"),
-        ("Resolution", f"{resolution[0]}x{resolution[1]}"),
-        ("Device", device_name),
+        ("Camera", f"Source {camera_source}"),
+        ("Status", "Live" if is_live else "Paused"),
     )
-    y = 604
+    y = 523
     for key, value in rows:
-        draw_text(image, key, (1116, y), scale=0.42, color=COLOR_MUTED)
+        draw_text(image, key, (998, y), scale=0.33, color=COLOR_MUTED)
         value_color = (
             COLOR_ACCENT
             if key in {"Status", "Face Detected"} and value in {"Live", "Yes"}
             else COLOR_TEXT
         )
-        draw_text(image, value, (1286, y), scale=0.42, color=value_color)
-        y += 30
+        safe_value = truncate_text(value, 122, scale=0.33)
+        value_width, _ = text_size(safe_value, scale=0.33)
+        draw_text(image, safe_value, (1238 - value_width, y), scale=0.33, color=value_color)
+        y += 21
 
 
 def draw_log_panel(
     image: np.ndarray,
     logs: deque[tuple[str, str]],
+    layout: DashboardLayout,
 ) -> None:
     """Draw recent event logs below the webcam."""
-    card_rect = (250, 694, 810, 166)
+    card_rect = layout.log
     draw_card(image, card_rect)
-    draw_text(image, "Live Log", (276, 732), scale=0.55, color=COLOR_TEXT, thickness=2)
-    draw_rounded_rect(image, (934, 710, 100, 34), COLOR_SURFACE_SOFT, radius=10)
-    draw_text(image, "Clear Log", (952, 732), scale=0.42, color=COLOR_MUTED)
+    draw_text(image, "Live Log", (230, 594), scale=0.48, color=COLOR_TEXT, thickness=2)
+    draw_text(image, "Latest events", (310, 594), scale=0.34, color=COLOR_MUTED)
+    draw_toggle_button(image, layout.clear_log_button, "Clear", active=False)
 
-    y = 760
-    visible_logs = list(logs)[-5:]
+    y = 626
+    visible_logs = list(logs)[-3:]
     if not visible_logs:
-        draw_text(image, "Waiting for camera events...", (276, y), scale=0.46, color=COLOR_MUTED)
+        draw_text(image, "Waiting for camera events...", (230, y), scale=0.40, color=COLOR_MUTED)
         return
 
     for timestamp, message in visible_logs:
-        draw_text(image, timestamp, (276, y), scale=0.42, color=COLOR_MUTED)
-        draw_text(image, message, (358, y), scale=0.44, color=COLOR_TEXT)
-        y += 21
+        draw_text(image, timestamp, (230, y), scale=0.35, color=COLOR_MUTED)
+        draw_text(image, truncate_text(message, 626, scale=0.38), (302, y), scale=0.38)
+        y += 23
 
 
-def make_clear_log_callback(logs: deque[tuple[str, str]]) -> Callable[..., None]:
-    """Create an OpenCV mouse callback that clears dashboard logs."""
+def point_in_rect(x: int, y: int, rect: tuple[int, int, int, int]) -> bool:
+    """Return whether a mouse coordinate falls inside a dashboard control."""
+    left, top, width, height = rect
+    return left <= x <= left + width and top <= y <= top + height
+
+
+def make_dashboard_callback(
+    logs: deque[tuple[str, str]],
+    state: DashboardState,
+    layout: DashboardLayout,
+) -> Callable[..., None]:
+    """Create a mouse callback for controls that are visibly rendered."""
 
     def callback(event: int, x: int, y: int, _flags: int, _param: object) -> None:
-        if event == cv2.EVENT_LBUTTONDOWN and 934 <= x <= 1034 and 710 <= y <= 744:
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+        if point_in_rect(x, y, layout.clear_log_button):
             logs.clear()
             add_log(logs, "Log cleared")
+        elif point_in_rect(x, y, layout.probabilities_button):
+            state.show_probabilities = not state.show_probabilities
+        elif point_in_rect(x, y, layout.log_button):
+            state.show_log = not state.show_log
+        elif point_in_rect(x, y, layout.pause_button):
+            state.paused = not state.paused
+            add_log(logs, "Camera paused" if state.paused else "Camera resumed")
 
     return callback
+
+
+def handle_dashboard_key(
+    key: int,
+    state: DashboardState,
+    logs: deque[tuple[str, str]],
+) -> bool:
+    """Apply a dashboard keyboard action and return True when quitting."""
+    if key == ord("q"):
+        return True
+    if key == ord("c"):
+        logs.clear()
+        add_log(logs, "Log cleared")
+    elif key == ord("d"):
+        state.show_top_k = not state.show_top_k
+        add_log(logs, f"Top-3 overlay {'shown' if state.show_top_k else 'hidden'}")
+    elif key == ord("p"):
+        state.show_probabilities = not state.show_probabilities
+    elif key == ord("l"):
+        state.show_log = not state.show_log
+    elif key == ord(" "):
+        state.paused = not state.paused
+        add_log(logs, "Camera paused" if state.paused else "Camera resumed")
+    return False
 
 
 def render_dashboard(
@@ -524,16 +691,31 @@ def render_dashboard(
     device_name: str,
     logs: deque[tuple[str, str]],
     is_live: bool,
+    detector_name: str,
+    confidence_threshold: float,
+    smoothing_window: int,
+    camera_source: int,
+    state: DashboardState,
+    layout: DashboardLayout,
 ) -> np.ndarray:
     """Compose the full OpenCV dashboard."""
     width, height = DASHBOARD_SIZE
     canvas = np.full((height, width, 3), COLOR_BG, dtype=np.uint8)
     resolution = (frame.shape[1], frame.shape[0])
 
-    draw_header(canvas, is_live=is_live)
-    draw_sidebar(canvas)
-    draw_webcam_panel(canvas, frame, bbox, label, confidence)
-    draw_probabilities_panel(canvas, probabilities, label)
+    draw_header(canvas, is_live=is_live, state=state, layout=layout)
+    draw_sidebar(canvas, layout)
+    top_predictions: list[tuple[str, float]] = []
+    if state.show_top_k and probabilities is not None:
+        indices = np.argsort(probabilities)[::-1][:3]
+        top_predictions = [(LABELS[int(index)], float(probabilities[index])) for index in indices]
+    draw_webcam_panel(canvas, frame, bbox, label, confidence, top_predictions, layout)
+    if state.show_probabilities:
+        draw_probabilities_panel(canvas, probabilities, label, layout)
+    else:
+        draw_card(canvas, layout.probabilities, fill=COLOR_SURFACE_2)
+        draw_text(canvas, "Probabilities hidden", (998, 124), scale=0.44, color=COLOR_MUTED)
+        draw_text(canvas, "Press P to show", (998, 151), scale=0.35, color=COLOR_BORDER)
     draw_system_info_panel(
         canvas,
         model_name=model_name,
@@ -542,8 +724,14 @@ def render_dashboard(
         is_live=is_live,
         resolution=resolution,
         device_name=device_name,
+        detector_name=detector_name,
+        confidence_threshold=confidence_threshold,
+        smoothing_window=smoothing_window,
+        camera_source=camera_source,
+        layout=layout,
     )
-    draw_log_panel(canvas, logs)
+    if state.show_log:
+        draw_log_panel(canvas, logs, layout)
     return canvas
 
 
@@ -680,16 +868,47 @@ def main() -> int:
     model_name = model_name.upper() if model_name.lower() == "cnn" else title_case_label(model_name)
     device_name = "Webcam"
     logs: deque[tuple[str, str]] = deque(maxlen=8)
+    state = DashboardState()
+    layout = DashboardLayout()
     add_log(logs, "Camera started")
     cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
-    cv2.setMouseCallback(window_name, make_clear_log_callback(logs))
-    print("Press q to quit.")
+    cv2.setMouseCallback(window_name, make_dashboard_callback(logs, state, layout))
+    print("Controls: q quit, c clear log, d top-3, p probabilities, l log, space pause.")
 
     try:
         frame_count = 0
         last_prediction: str | None = None
         last_face_detected: bool | None = None
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        bbox: tuple[int, int, int, int] | None = None
+        probabilities: np.ndarray | None = None
+        label: str | None = None
+        confidence = 0.0
         while True:
+            if state.paused:
+                dashboard = render_dashboard(
+                    frame,
+                    bbox=bbox,
+                    label=label,
+                    confidence=confidence,
+                    probabilities=probabilities,
+                    fps=0.0,
+                    model_name=model_name,
+                    device_name=device_name,
+                    logs=logs,
+                    is_live=False,
+                    detector_name=args.face_detector,
+                    confidence_threshold=args.confidence_threshold,
+                    smoothing_window=args.smoothing_window,
+                    camera_source=args.source,
+                    state=state,
+                    layout=layout,
+                )
+                cv2.imshow(window_name, dashboard)
+                if handle_dashboard_key(cv2.waitKey(30) & 0xFF, state, logs):
+                    break
+                continue
+
             ok, frame = capture.read()
             if not ok or frame is None:
                 print(
@@ -763,11 +982,17 @@ def main() -> int:
                 device_name=device_name,
                 logs=logs,
                 is_live=True,
+                detector_name=args.face_detector,
+                confidence_threshold=args.confidence_threshold,
+                smoothing_window=args.smoothing_window,
+                camera_source=args.source,
+                state=state,
+                layout=layout,
             )
             cv2.imshow(window_name, dashboard)
 
             key = cv2.waitKey(1) & 0xFF
-            if key == ord("q"):
+            if handle_dashboard_key(key, state, logs):
                 break
     except KeyboardInterrupt:
         print("Interrupted. Exiting.")
