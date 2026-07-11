@@ -21,7 +21,7 @@ prepare_fer2013.py -> data/fer2013_prepared/{train,valid,test}/<label>/*.png
 FacialExpressionDataset + torchvision transforms
         |
         v
-LightweightExpressionCNN
+MobileNetV3-Small (recommended) or LightweightExpressionCNN
         |
         v
 checkpoints/best.pt
@@ -30,7 +30,7 @@ checkpoints/best.pt
 evaluate.py -> metrics JSON + confusion matrix plot + per-class F1 plot
         |
         v
-run_webcam.py -> OpenCV Haar face crop -> MobileNetV3 visible-expression inference
+run_webcam.py -> MediaPipe/Haar face crop -> MobileNetV3 visible-expression inference
 ```
 
 ## Kaggle FER2013 Setup
@@ -152,7 +152,19 @@ python scripts/evaluate.py \
 
 ## Evaluate
 
-Evaluate a trained checkpoint on a prepared test folder:
+Evaluate a trained checkpoint on the official FER2013 `PrivateTest` split. The most
+reliable way to preserve that split is CSV preparation with `--split auto`; it maps
+`PrivateTest` to `data/fer2013_prepared/test`:
+
+```bash
+python scripts/prepare_fer2013.py \
+  --input data/kaggle/fer2013.csv \
+  --output data/fer2013_prepared \
+  --split auto \
+  --format csv
+```
+
+Then run:
 
 ```bash
 python scripts/evaluate.py \
@@ -165,6 +177,7 @@ python scripts/evaluate.py \
 Outputs include:
 
 - `outputs/evaluation/evaluation_metrics.json`
+- `outputs/evaluation/evaluation_report.txt` (accuracy, macro F1, and per-class metrics)
 - `outputs/evaluation/evaluation_confusion_matrix.png`
 - `outputs/evaluation/evaluation_per_class_f1.png`
 
@@ -224,11 +237,12 @@ python scripts/prepare_fer2013.py --input data/kaggle/train --output data/fer201
 python scripts/prepare_fer2013.py --input data/kaggle/test --output data/fer2013_prepared --split test
 ```
 
-6. Train with Colab defaults:
+6. Train MobileNetV3-Small with class-balanced loss, realistic augmentation, staged
+   unfreezing, and macro-F1 checkpoint selection:
 
 ```bash
 python scripts/train.py \
-  --config configs/colab_gpu.yaml \
+  --config configs/mobilenetv3_colab.yaml \
   --dataset-root data/fer2013_prepared/train \
   --device cuda
 ```
@@ -237,7 +251,7 @@ python scripts/train.py \
 
 ```bash
 python scripts/evaluate.py \
-  --checkpoint checkpoints/colab_lightweight_cnn/best.pt \
+  --checkpoint checkpoints/colab_mobilenetv3_small/best.pt \
   --dataset-root data/fer2013_prepared/test \
   --output-dir outputs/colab_evaluation \
   --device cuda
@@ -249,7 +263,7 @@ In Colab, copy the checkpoint to Google Drive:
 
 ```bash
 mkdir -p /content/drive/MyDrive/facial_expression_checkpoints
-cp checkpoints/colab_lightweight_cnn/best.pt \
+cp checkpoints/colab_mobilenetv3_small/best.pt \
   /content/drive/MyDrive/facial_expression_checkpoints/best.pt
 ```
 
@@ -294,21 +308,55 @@ System Settings > Privacy & Security > Camera
 Run:
 
 ```bash
-python scripts/run_webcam.py --checkpoint checkpoints/best.pt
+pip install mediapipe
+python scripts/run_webcam.py \
+  --checkpoint checkpoints/best.pt \
+  --face-detector mediapipe \
+  --confidence-threshold 0.50 \
+  --smoothing-window 5
 ```
 
 The app:
 
 - uses webcam source `0` by default
-- detects the largest visible face with OpenCV Haar cascade face detection
+- detects the largest visible face with MediaPipe (or Haar with `--face-detector haar`)
 - adds padding around the face crop
 - runs MobileNetV3 with RGB `224x224` ImageNet preprocessing
-- displays the predicted visible expression, confidence, FPS, and face box
-- smooths probabilities over the last 10 frames
+- displays `uncertain` instead of forcing a label below the configured confidence threshold
+- averages probability vectors over the last 5 frames by default
 - exits when you press `q`
+
+Inspect the exact raw crops sent to preprocessing by enabling debug output:
+
+```bash
+python scripts/run_webcam.py \
+  --checkpoint checkpoints/best.pt \
+  --debug-crop-dir outputs/debug_crops \
+  --debug-crop-interval 30
+```
 
 Use a different camera source if needed:
 
 ```bash
 python scripts/run_webcam.py --checkpoint checkpoints/best.pt --source 1
 ```
+
+## Current Limitations
+
+- FER2013 contains low-resolution, noisy, and sometimes ambiguous labels.
+- A laptop webcam differs from the tightly cropped FER2013 images in lighting, pose,
+  camera quality, and framing.
+- Expressions such as fear/surprise and sad/neutral overlap visually.
+- Softmax confidence is not guaranteed to be calibrated. Treat the threshold as a
+  tunable rejection rule, not a probability that the prediction is correct.
+- The classifier predicts visible facial-expression categories only. It cannot infer a
+  person's true emotion, intent, personality, or mental state.
+
+## Next Improvements
+
+- Tune or calibrate the uncertainty threshold on a separate webcam validation set.
+- Add face-landmark alignment and compare it with the current padded crop.
+- Collect consented, representative webcam samples and evaluate domain-specific metrics.
+- Compare MobileNetV3 with a model pretrained specifically on face images.
+- Review the official-test confusion matrix and target persistently weak classes with
+  data cleaning or additional balanced data.
